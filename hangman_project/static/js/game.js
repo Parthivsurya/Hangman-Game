@@ -34,7 +34,9 @@ const qwertyRows = [
 const allKeys = qwertyRows.flat()
 
 //! GAME STATE VARIABLES
-let selectedWord = ''
+//! GAME STATE VARIABLES
+let wordLength = 0
+let wordState = []
 let guessedLetters = []
 let wrongGuesses = 0
 let currentCategory = ''
@@ -231,8 +233,8 @@ function updateGuessedLetters() {
     return
   }
 
-  const correct = allGuessedLetters.filter(l => selectedWord.includes(l))
-  const wrong = allGuessedLetters.filter(l => !selectedWord.includes(l))
+  const correct = allGuessedLetters.filter(l => wordState.includes(l))
+  const wrong = allGuessedLetters.filter(l => !wordState.includes(l))
   guessedLettersDiv.innerHTML = ` ✔ ${correct
     .map(l => l.toUpperCase())
     .join(' ')} ✖ ${wrong.map(l => l.toUpperCase()).join(' ')} `
@@ -534,8 +536,8 @@ function showResultPopup(isWin, customMessage = null) {
       messageEl.innerHTML = customMessage;
     } else {
       messageEl.innerHTML = isWin
-        ? `Correct! The word was <b>${selectedWord.toUpperCase()}</b>`
-        : `Sorry! The word was <b>${selectedWord.toUpperCase()}</b>`;
+        ? `Correct! You guessed the word!`
+        : `Game Over! Better luck next time.`;
     }
   }
 
@@ -777,7 +779,7 @@ function showGameCompletePopup(word) {
   if (messageEl) {
     messageEl.innerHTML = `
       <div style="font-size:1.2em; margin-bottom:10px;">
-        Correct! The word was <b>${word ? word.toUpperCase() : ''}</b>
+        Correct! You guessed the word!
       </div>
       <div style="margin-bottom:8px;">You have reached level 20</div>
       <div style="font-weight:bold; color:#388e8e; margin-bottom:8px;">
@@ -879,6 +881,9 @@ async function initGame() {
   allGuessedLetters = [];
   wrongGuesses = 0;
   gameOver = false;
+  wordState = [];
+  wordLength = 0;
+
   if (message) {
     message.textContent = '';
     message.style.color = '#333333';
@@ -904,19 +909,19 @@ async function initGame() {
       if (hintBtn) hintBtn.disabled = true;
       return;
     }
-    selectedWord = data.word.toLowerCase();
-    currentCategory = data.category;
-    // console.log('[DEBUG] Current word (answer):', selectedWord);
 
-    if (!selectedWord || selectedWord.trim() === '') {
+    wordLength = data.word_length;
+    currentCategory = data.category;
+    wordState = new Array(wordLength).fill('_'); // Initialize with underscores
+
+    if (wordLength === 0) {
       if (message) {
-        message.textContent = 'No word received from server. Please try a new game.';
+        message.textContent = 'Invalid word received from server.';
         message.style.color = 'var(--color-wrong)';
       }
-      disableAllKeys();
-      if (hintBtn) hintBtn.disabled = true;
       return;
     }
+
   } catch (error) {
     // console.error('Failed to fetch word:', error);
     if (message) {
@@ -935,7 +940,7 @@ async function initGame() {
   updateStreakDisplay()
   updateLevelDisplay()
   updateXPDisplay()
-  updateWordDisplay()
+  updateWordDisplay() // Initializes display with underscores
   updateHangmanImage()
   updateGuessedLetters()
   updateGuessCounter()
@@ -945,18 +950,13 @@ async function initGame() {
 }
 
 function updateWordDisplay() {
-  let wordArray = []
-  for (let letter of selectedWord) {
-    if (guessedLetters.includes(letter)) {
-      wordArray.push(letter.toUpperCase())
-    } else {
-      wordArray.push('_')
-    }
-  }
-  wordDisplay.textContent = wordArray.join(' ')
-  wordDisplay.classList.add('letter-spacing')
+  // Use wordState to render
+  const displayString = wordState.map(char => (char === '_' ? '_' : char.toUpperCase())).join(' ');
+  wordDisplay.textContent = displayString;
+  wordDisplay.classList.add('letter-spacing');
 
-  if (selectedWord && selectedWord.length > 0 && !wordArray.includes('_') && !gameOver) {
+  // Check if win (no underscores left)
+  if (wordState.length > 0 && !wordState.includes('_') && !gameOver) {
     coins += COINS_PER_WIN;
     streak += 1
     currentXP += 40;
@@ -973,14 +973,14 @@ function updateWordDisplay() {
 
     if (level === 20) {
       setTimeout(() => {
-        showGameCompletePopup(selectedWord); // Special popup for level 20 completion
+        showGameCompletePopup(null); // Special popup for level 20 completion
       }, 100);
       return;
     }
 
     let finalPopupMessage = null;
     if (didLevelUp) {
-      finalPopupMessage = `Congratulations! You guessed <b>${selectedWord.toUpperCase()}</b> correctly and reached Level <b>${level}!</b>`;
+      finalPopupMessage = `Congratulations! You guessed correctly and reached Level <b>${level}!</b>`;
     }
 
     setTimeout(() => {
@@ -990,46 +990,77 @@ function updateWordDisplay() {
   }
 }
 
-function handleGuess(letter) {
+async function handleGuess(letter) {
   if (gameOver) return
   const button = document.getElementById(`key-${letter}`)
   if (!button || guessedLetters.includes(letter) || button.disabled) return
 
-  guessedLetters.push(letter)
-  allGuessedLetters.push(letter)
+  // Optimistically disable
+  button.disabled = true;
+  button.classList.add('used');
 
-  if (selectedWord.includes(letter)) {
-    button.classList.add('correct')
-    updateWordDisplay()
-    animateWordDisplay('correct')
-  } else {
-    button.classList.add('wrong')
-    wrongGuesses++
-    updateHangmanImage()
-    animateWordDisplay('wrong')
+  try {
+    const response = await fetch('/api/check_guess/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrftoken
+      },
+      body: JSON.stringify({ letter: letter })
+    });
+    const data = await response.json();
 
-    if (wrongGuesses >= maxWrong && !gameOver) {
-      if (coins > 0) {
-        coins = Math.max(0, coins - 5);
-        updateCoinDisplay()
-        saveCoins()
-      }
-      streak = 0
-      updateStreakDisplay()
-      saveStreak()
-      disableAllKeys()
-      gameOver = true
-
-      setTimeout(() => {
-        showResultPopup(false) // Lose popup
-      }, 100)
+    if (data.error) {
+      console.error(data.error);
+      // Optionally re-enable button if error was transient
+      return;
     }
-  }
 
-  button.classList.add('used')
-  button.disabled = true
-  updateGuessedLetters()
-  updateGuessCounter()
+    guessedLetters.push(letter)
+    allGuessedLetters.push(letter)
+
+    if (data.correct) {
+      button.classList.add('correct')
+
+      // data.indices contains positions of the letter
+      if (data.indices && Array.isArray(data.indices)) {
+        data.indices.forEach(idx => {
+          wordState[idx] = letter;
+        });
+      }
+
+      updateWordDisplay()
+      animateWordDisplay('correct')
+    } else {
+      button.classList.add('wrong')
+      wrongGuesses++
+      updateHangmanImage()
+      animateWordDisplay('wrong')
+
+      if (wrongGuesses >= maxWrong && !gameOver) {
+        if (coins > 0) {
+          coins = Math.max(0, coins - 5);
+          updateCoinDisplay()
+          saveCoins()
+        }
+        streak = 0
+        updateStreakDisplay()
+        saveStreak()
+        disableAllKeys()
+        gameOver = true
+
+        setTimeout(() => {
+          showResultPopup(false) // Lose popup
+        }, 100)
+      }
+    }
+
+    updateGuessedLetters()
+    updateGuessCounter()
+
+  } catch (e) {
+    console.error("Error checking guess:", e);
+  }
 }
 
 function disableAllKeys() {
@@ -1155,63 +1186,86 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const revealLetterBtn = document.getElementById('reveal-letter-btn');
   if (revealLetterBtn) {
-    revealLetterBtn.onclick = function () {
+    revealLetterBtn.onclick = async function () {
       if (coins < HINT_COST_REVEAL) {
         showTemporaryMessage('Not enough coins for this hint.', true);
         return;
       }
-      const unrevealed = selectedWord.split('').filter(l => !guessedLetters.includes(l));
-      if (unrevealed.length === 0) {
-        showTemporaryMessage('All letters already revealed!', true);
-        return;
+
+      try {
+        const response = await fetch('/api/get_hint/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': csrftoken
+          },
+          body: JSON.stringify({ type: 'reveal' })
+        });
+        const data = await response.json();
+
+        if (data.error) {
+          showTemporaryMessage(data.error, true);
+          return;
+        }
+
+        if (data.action === 'reveal' && data.letter) {
+          handleGuess(data.letter);
+          coins -= HINT_COST_REVEAL;
+          saveCoins();
+          updateCoinDisplay();
+          showTemporaryMessage(`A letter was revealed: ${data.letter.toUpperCase()}`, false);
+          closeHintPopup();
+        }
+
+      } catch (error) {
+        console.error("Error getting hint:", error);
+        showTemporaryMessage('Failed to get hint.', true);
       }
-      const letter = unrevealed[Math.floor(Math.random() * unrevealed.length)];
-      handleGuess(letter);
-      coins -= HINT_COST_REVEAL;
-      saveCoins();
-      updateCoinDisplay();
-      showTemporaryMessage(`A letter was revealed: ${letter.toUpperCase()}`, false);
-      closeHintPopup();
     };
   }
   const removeLetterBtn = document.getElementById('remove-letter-btn');
   if (removeLetterBtn) {
-    removeLetterBtn.onclick = function () {
+    removeLetterBtn.onclick = async function () {
       if (coins < HINT_COST_REMOVE) {
         showTemporaryMessage('Not enough coins for this hint.', true);
         return;
       }
-      const allLetters = 'abcdefghijklmnopqrstuvwxyz'.split('');
-      const possible = allLetters.filter(l =>
-        !selectedWord.includes(l) && !guessedLetters.includes(l)
-      );
-      if (possible.length === 0) {
-        showTemporaryMessage('No incorrect letters left to remove or all non-word letters already used!', true);
-        return;
-      }
-      const availableToDisable = possible.filter(l => {
-        const keyBtn = document.getElementById(`key-${l}`);
-        return keyBtn && !keyBtn.disabled;
-      });
 
-      if (availableToDisable.length === 0) {
-        showTemporaryMessage('No incorrect, available letters left to remove!', true);
-        return;
-      }
+      try {
+        const response = await fetch('/api/get_hint/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': csrftoken
+          },
+          body: JSON.stringify({ type: 'remove' })
+        });
+        const data = await response.json();
 
-      const letter = availableToDisable[Math.floor(Math.random() * availableToDisable.length)];
-      const btn = document.getElementById(`key-${letter}`);
-      if (btn) {
-        btn.disabled = true;
-        btn.classList.add('powerup-removed');
+        if (data.error) {
+          showTemporaryMessage(data.error, true);
+          return;
+        }
+
+        if (data.action === 'remove' && data.letter) {
+          const btn = document.getElementById(`key-${data.letter}`);
+          if (btn) {
+            btn.disabled = true;
+            btn.classList.add('powerup-removed');
+          }
+          allGuessedLetters.push(data.letter);
+          updateGuessedLetters();
+          showTemporaryMessage(`An incorrect letter (${data.letter.toUpperCase()}) was removed.`, false);
+          coins = Math.max(0, coins - HINT_COST_REMOVE);
+          saveCoins();
+          updateCoinDisplay();
+          closeHintPopup();
+        }
+
+      } catch (error) {
+        console.error("Error getting hint:", error);
+        showTemporaryMessage('Failed to get hint.', true);
       }
-      allGuessedLetters.push(letter);
-      updateGuessedLetters();
-      showTemporaryMessage(`An incorrect letter (${letter.toUpperCase()}) was removed.`, false);
-      coins = Math.max(0, coins - HINT_COST_REMOVE);
-      saveCoins();
-      updateCoinDisplay();
-      closeHintPopup();
     };
   }
   const extraGuessBtn = document.getElementById('extra-guess-btn');

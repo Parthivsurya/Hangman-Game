@@ -123,9 +123,14 @@ def get_word_api(request):
             selected_word_obj = random.choice(all_words)
         else:
             selected_word_obj = random.choice(words_for_difficulty)
+        
+        # Store word and reset guessed letters in session
+        request.session['target_word'] = selected_word_obj.text.lower()
+        request.session['guessed_letters'] = []
+        request.session.modified = True 
 
         return JsonResponse({
-            'word': selected_word_obj.text,
+            'word_length': len(selected_word_obj.text),
             'category': selected_word_obj.category
         })
 
@@ -133,6 +138,95 @@ def get_word_api(request):
         return JsonResponse({'error': 'UserProfile not found for the current user.'}, status=500)
     except Exception as e:
         return JsonResponse({'error': 'An unexpected error occurred while fetching a word.'}, status=500)
+
+@csrf_exempt
+@login_required
+def check_guess_api(request):
+    """Checks the user's guess against the session-stored word."""
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            letter = data.get('letter', '').lower()
+            
+            target_word = request.session.get('target_word')
+            if not target_word:
+                 return JsonResponse({'error': 'Game session expired or invalid. Please restart.'}, status=400)
+
+            if not letter or len(letter) != 1:
+                 return JsonResponse({'error': 'Invalid letter guess.'}, status=400)
+
+            guessed_letters = request.session.get('guessed_letters', [])
+            if letter not in guessed_letters:
+                guessed_letters.append(letter)
+                request.session['guessed_letters'] = guessed_letters
+                request.session.modified = True
+
+            indices = [i for i, l in enumerate(target_word) if l == letter]
+            is_correct = len(indices) > 0
+
+            return JsonResponse({
+                'correct': is_correct,
+                'indices': indices,
+                'letter': letter
+            })
+        except json.JSONDecodeError:
+            return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    return JsonResponse({'error': 'Only POST requests are allowed'}, status=405)
+
+
+@csrf_exempt
+@login_required
+def get_hint_api(request):
+    """Provides a hint (reveal or remove)."""
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            hint_type = data.get('type') # 'reveal' or 'remove'
+            
+            target_word = request.session.get('target_word')
+            if not target_word:
+                return JsonResponse({'error': 'Game session expired.'}, status=400)
+            
+            guessed_letters = request.session.get('guessed_letters', [])
+            
+            hint_result = {}
+            import string
+
+            if hint_type == 'reveal':
+                unrevealed = [l for l in target_word if l not in guessed_letters]
+                if not unrevealed:
+                     return JsonResponse({'error': 'No more letters to reveal!'}, status=400)
+                
+                letter = random.choice(unrevealed)
+                hint_result = {'action': 'reveal', 'letter': letter}
+                
+                # Update session
+                guessed_letters.append(letter)
+
+            elif hint_type == 'remove':
+                # Letters that are NOT in the word and NOT yet guessed/removed
+                candidates = [l for l in string.ascii_lowercase if l not in target_word and l not in guessed_letters]
+                if not candidates:
+                    return JsonResponse({'error': 'No incorrect letters left to remove!'}, status=400)
+                
+                letter = random.choice(candidates)
+                hint_result = {'action': 'remove', 'letter': letter}
+                
+                # Update session - marking as guessed prevents re-guessing or re-removing
+                guessed_letters.append(letter)
+            
+            else:
+                 return JsonResponse({'error': 'Invalid hint type'}, status=400)
+
+            request.session['guessed_letters'] = guessed_letters
+            request.session.modified = True
+            
+            return JsonResponse(hint_result)
+
+        except json.JSONDecodeError:
+            return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    return JsonResponse({'error': 'Only POST requests are allowed'}, status=405)
+
 @login_required
 @csrf_exempt
 @transaction.atomic
